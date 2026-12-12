@@ -386,7 +386,7 @@ def test_summarize_retries_transient_lock_permission_error(tmp_path, monkeypatch
     runs.write_text(json.dumps({"run_id": "r1", "case": "c", "env": "sit",
                                 "status": "passed", "steps": []}) + "\n", encoding="utf-8")
     monkeypatch.setattr(aio, "_READ_RETRY_DELAY_S", 0.0)
-    real_read = Path.read_text
+    real_read = Path.open
     calls = {"n": 0}
 
     def flaky(self, *a, **k):
@@ -395,7 +395,7 @@ def test_summarize_retries_transient_lock_permission_error(tmp_path, monkeypatch
             raise PermissionError(13, "locked")
         return real_read(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", flaky)
+    monkeypatch.setattr(Path, "open", flaky)
     summary = summarize(runs)
     assert summary["runs"] == 1
     assert calls["n"] == 3, "PermissionError 应被重试 3 次（前两次瞬态、第三次成功）"
@@ -412,7 +412,7 @@ def test_summarize_does_not_retry_non_permission_error(tmp_path, monkeypatch):
     def boom(self, *a, **k):
         raise ValueError("not a lock issue")
 
-    monkeypatch.setattr(Path, "read_text", boom)
+    monkeypatch.setattr(Path, "open", boom)
     with pytest.raises(ValueError):
         summarize(runs)
 
@@ -430,7 +430,7 @@ def test_export_runlog_retries_transient_lock_permission_error(tmp_path, monkeyp
                     + "\n", encoding="utf-8")
     out = tmp_path / "out.jsonl"
     monkeypatch.setattr(aio, "_READ_RETRY_DELAY_S", 0.0)
-    real_read = Path.read_text
+    real_read = Path.open
     calls = {"n": 0}
 
     def flaky(self, *a, **k):
@@ -439,7 +439,7 @@ def test_export_runlog_retries_transient_lock_permission_error(tmp_path, monkeyp
             raise PermissionError(13, "locked")
         return real_read(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", flaky)
+    monkeypatch.setattr(Path, "open", flaky)
     export_runlog(runs, out)
     assert calls["n"] == 3, "PermissionError 应被重试 3 次（前两次瞬态、第三次成功）"
     assert '"run_id": "r1"' in out.read_text(encoding="utf-8")

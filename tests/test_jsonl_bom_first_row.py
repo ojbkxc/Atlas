@@ -109,7 +109,7 @@ def test_jsonl_readers_use_single_point():
     offenders = []
     for name, rel in sites.items():
         text = (_REPO / rel).read_text(encoding="utf-8")
-        if "read_jsonl_text(" not in text:
+        if not any(entry + "(" in text for entry in ("read_jsonl_text", "iter_jsonl_lines")):
             offenders.append(f"{name}: 未走 BOM 安全单点")
         if 'read_text_retry(path, encoding="utf-8")' in text \
                 or 'read_text_retry(runs_path, encoding="utf-8")' in text \

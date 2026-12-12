@@ -1,11 +1,14 @@
 """把 Atlas 运行记录转换为外部 runlog 报告格式；不依赖其安装。"""
 from __future__ import annotations
+import heapq
 import json
+import math
 import os
 from collections import Counter
 from pathlib import Path
+from typing import Iterator
 
-from .atomic_io import read_jsonl_text
+from .atomic_io import atomic_output, iter_jsonl_lines, read_jsonl_text
 from .failures import FLOW_STATUS_TIMEOUT, FailureClass, is_operational
 
 
@@ -46,6 +49,31 @@ def _read_runs_text(path: Path) -> str:
     return read_jsonl_text(path)
 
 
+def _existing_inputs(inputs: list[Path]) -> list[Path]:
+    existing = [p for p in inputs if p.exists()]
+    if not existing:
+        raise FileNotFoundError(f"运行记录不存在：{inputs[0]}")
+    return existing
+
+
+def _iter_runs(inputs: list[Path]) -> Iterator[dict | None]:
+    """分片分别逐行读取；坏行返回 None，空行不计入。"""
+    for path in inputs:
+        for line in iter_jsonl_lines(path):
+            if not line.strip():
+                continue
+            try:
+                run = json.loads(line)
+            except (ValueError, RecursionError):
+                yield None
+            else:
+                yield run if isinstance(run, dict) else None
+
+
+def _text(value: object, default: str = "") -> str:
+    return value if isinstance(value, str) else default
+
+
 def _read_inputs_text(inputs: list[Path]) -> str:
     """读取一组 runs 输入并按行拼接（en-8 读侧聚合）。
 
@@ -53,10 +81,7 @@ def _read_inputs_text(inputs: list[Path]) -> str:
     多分片时逐份读取、各尾部补一个换行再拼——分片最后一行没有尾换行（中断腰斩残行正是
     这种形态）时，两块直接相接会把两条 JSON 黏成一行，既有残行计数与合法行都会错判。
     """
-    existing = [p for p in inputs if p.exists()]
-    if not existing:
-        # 与旧 `read_text_retry(path)` 的缺文件口径一致（FileNotFoundError），不静默写空导出。
-        raise FileNotFoundError(f"运行记录不存在：{inputs[0]}")
+    existing = _existing_inputs(inputs)
     if len(existing) == 1:
         return _read_runs_text(existing[0])
     return "".join((_read_runs_text(p) + "\n") for p in existing)
@@ -95,46 +120,21 @@ def summarize(path: Path) -> dict:
     en-8：输入经 ``runs_inputs`` 解析——opt-in 分流时把同目录各平台分片当一个逻辑输入
     聚合（`summarize(runs.jsonl)` 在 split 模式下会覆盖 `runs.demo.jsonl` 等分片）。
     """
-    inputs = runs_inputs(path)
-    if not any(p.exists() for p in inputs):
-        # 单文件传统路径的报错口径原样保留（第一分片即 path 本身）；分流时若一个分片都
-        # 不存在也落这里——「没有任何记录」与「文件被删」都是需要人看见的事实，不静默。
-        raise FileNotFoundError(f"运行记录不存在：{path}")
-    status, fail_classes, slowest = Counter(), Counter(), []
+    inputs = _existing_inputs(runs_inputs(path))
+    status, fail_classes = Counter(), Counter()
+    slowest: list[tuple[int | float, str, str]] = []
+    max_slowest = 10
     cases, runs, skipped = set(), 0, 0
-    # C6 读侧：三元组分维度去重计数。排查「上周能跑今天炸」= 看哪个维度在这份 JSONL 里
-    # 出现了 >1 个值（drift），而不是靠人回忆上周装过什么、改过哪条知识。
     versions: dict[str, Counter] = {"atlas": Counter(), "knowledge": Counter(), "flow": Counter()}
     runs_without_version = 0
-    # #131：与 review.rows/_read_queue/compile_trace 同防线（#112/#109 纪律）——录盘
-    # 中断可把多字节字符腰斩在字节上，旧 path.open(encoding="utf-8") 迭代整文件裸
-    # UnicodeDecodeError：atlas summary 一行 stderr + rc2 口径失效（CLI 只捕 OSError/
-    # ValueError）变裸 traceback，而 docstring 承诺「不静默返回空报告」的残行计数防线
-    # 一行没轮到。先严格读保真，撞坏字节回落 errors="replace"：残行 JSON 解析必败，
-    # 自然落进既有 skipped 计数分支，合法行照常聚合。
-    # cc-2 读侧配套：runs.jsonl 的写锁区间=文件头 1 字节（与 recorder 同区间=同一把锁），
-    # Windows 上并发读从字节 0 起必撞锁 → PermissionError（POSIX flock 咨询锁不挡读，无此
-    # 问题）。锁持有是「一次整行写的毫秒级瞬态」，read_text_retry 重试即过。判据（与
-    # atomic_io 同一把尺，#92）：**只重试 PermissionError**（瞬态锁冲突）；UnicodeDecodeError
-    # 不重试、直接回落 replace 读入（坏字节是确定事实，重试无用）；其余异常原样传播（点名
-    # 失败，不吞）——不是「加大重试次数」凑过，是「什么可重试、什么必须点名」的判据。
-    raw = _read_inputs_text(inputs)
-    for line in raw.splitlines():
-        if not line.strip():
-            continue
-        try:
-            run = json.loads(line)
-        except json.JSONDecodeError:
-            skipped += 1  # 崩溃时可能写了一半的行；计数上报而非静默
-            continue
-        if not isinstance(run, dict):
-            # 合法 JSON 但非对象（裸串/数字/null）：与残行同等计入，不崩整份聚合。
-            # 与 export_runlog 的容错保持一致——两个聚合器对任意 JSONL 都不得整体失败。
+    for run in _iter_runs(inputs):
+        if run is None:
             skipped += 1
             continue
         runs += 1
-        cases.add(run.get("case", ""))
-        status[run.get("status", "unknown")] += 1
+        case = _text(run.get("case"))
+        cases.add(case)
+        status[_text(run.get("status"), "unknown")] += 1
         shapes = _version_shapes(run)
         if shapes is None:
             runs_without_version += 1
@@ -146,12 +146,18 @@ def summarize(path: Path) -> dict:
         for step in steps if isinstance(steps, list) else []:
             if not isinstance(step, dict):
                 continue   # steps:[null] 等外部/手改坏元素不得顶掉整份聚合（同 run 级容错口径）
-            if step.get("fail_class"):
-                fail_classes[step["fail_class"]] += 1
+            fail_class = _text(step.get("fail_class"))
+            if fail_class:
+                fail_classes[fail_class] += 1
             dur = step.get("dur_ms", 0)
-            if not isinstance(dur, (int, float)) or isinstance(dur, bool):
-                dur = 0   # 非数值 dur_ms 不得让后续 slowest.sort 抛 str/int 比较错
-            slowest.append((dur, run.get("case", ""), step.get("step", "")))
+            if (not isinstance(dur, (int, float)) or isinstance(dur, bool)
+                    or (isinstance(dur, float) and not math.isfinite(dur))):
+                dur = 0
+            item = (dur, case, _text(step.get("step")))
+            if len(slowest) < max_slowest:
+                heapq.heappush(slowest, item)
+            elif item > slowest[0]:
+                heapq.heapreplace(slowest, item)
     slowest.sort(reverse=True)
     drifted = [dimension for dimension, counter in versions.items() if len(counter) > 1]
     return {"runs": runs, "cases": len(cases), "status": dict(status),
@@ -164,7 +170,7 @@ def summarize(path: Path) -> dict:
                          "flow": dict(versions["flow"]),
                          "drifted": drifted,
                          "runs_without_version": runs_without_version},
-            "slowest_steps": [{"dur_ms": d, "case": c, "step": s} for d, c, s in slowest[:10]]}
+            "slowest_steps": [{"dur_ms": d, "case": c, "step": s} for d, c, s in slowest]}
 
 def run_attention(summary: dict, tower_stats: dict | None = None) -> dict:
     """「这批跑里有多少在等人、有多少属操作/环境族」的聚合位（design_c9 §3 reporting 行）。
@@ -190,7 +196,8 @@ def run_attention(summary: dict, tower_stats: dict | None = None) -> dict:
 
     def _count(key: str) -> int:
         value = counts.get(key, 0)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or (isinstance(value, float) and not math.isfinite(value))):
             return 0   # 手改坏的非数值计数按 0 处理，不猜也不崩
         return int(value)
 
@@ -211,23 +218,11 @@ def run_attention(summary: dict, tower_stats: dict | None = None) -> dict:
             "tower_pending": tower_pending, "notes": notes}
 
 def export_runlog(input_path: Path, output_path: Path) -> Path:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    # #131：同 summarize——一条腰斩坏字节曾让整份导出裸 UnicodeDecodeError，
-    # CLI 的 rc2 友好口径（只捕 OSError/ValueError）失效变 traceback；
-    # replace 读入后残行 JSON 解析必败，自然落进既有「跳过残行」分支。
-    # en-8：输入经 runs_inputs 解析——opt-in 分流时把同目录各平台分片当一个逻辑输入导出。
-    raw = _read_inputs_text(runs_inputs(input_path))
-    with output_path.open("w", encoding="utf-8") as target:
-        for line in raw.splitlines():
-            if not line.strip():
-                continue
-            try:
-                run = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # 崩溃残行
-            # 合法 JSON 但不是对象（裸串/数字/null），或缺外部 runlog 强制主键 run_id：跳过该行。
-            # input 来自 CLI 用户传入，可能是外部/过滤后的 jsonl；一条坏行绝不能顶掉整份报告。
-            if not isinstance(run, dict) or "run_id" not in run:
+    inputs = _existing_inputs(runs_inputs(input_path))
+    # 逐行导出到目标目录的独立临时文件；原输入即使与输出同名，也直到成功才替换。
+    with atomic_output(output_path) as target:
+        for run in _iter_runs(inputs):
+            if run is None or "run_id" not in run:
                 continue
             run_id = run["run_id"]
             steps = run.get("steps", [])

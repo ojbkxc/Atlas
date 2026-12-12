@@ -40,11 +40,12 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import threading
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import BinaryIO, Callable, ContextManager, Iterable, Iterator, TextIO, TypeVar, overload
 
 # 进程内串行：先经进程内 Lock 串行、再进跨进程文件锁。真机实测（verify3 变异）：
 # 同进程不同 fd 的 msvcrt.locking 并发是**阻塞重试**（不是直接 EDEADLK），但重试粒度粗——
@@ -234,19 +235,32 @@ def update_text_locked(path: Path, transform, *, encoding: str = "utf-8") -> Non
         os.close(fd)
 
 
-def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None:
-    """整份文本原子写：tmp + fsync + `os.replace`（写中崩不留半截文件）。
+@overload
+def atomic_output(path: Path, *, encoding: str = "utf-8") -> ContextManager[TextIO]: ...
 
-    失败清理：`os.replace` 或 fsync 抛错时，已落盘的 `.tmp` 残档**尽力 unlink**——
-    不留脏 tmp 误导后续「看目录判断成功」的消费方（#92 不留半成品假象）。unlink 本身
-    失败（文件被占/权限）不顶掉原始异常（原始异常才是真因，清理是尽力而为）。
+
+@overload
+def atomic_output(path: Path, *, encoding: None) -> ContextManager[BinaryIO]: ...
+
+
+@contextmanager
+def atomic_output(path: Path, *, encoding: str | None = "utf-8"):
+    """在目标目录用独立临时文件写，刷盘并关闭后再原子替换。
+
+    每个写者独占一个临时文件，避免并发写者共享固定 .tmp，覆盖彼此缓冲区或清理彼此
+    临时文件。临时文件只允许当前用户访问，未完成输出不暴露给读者。并发写同一目标，
+    最后完成替换者生效；需要读-改-写事务的调用方仍应另外加锁。
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    options = {"mode": "wb"} if encoding is None else {"mode": "w", "encoding": encoding}
+    stream = tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=".atlas-write-", suffix=".tmp", delete=False, **options
+    )
+    tmp = Path(stream.name)
     try:
-        with tmp.open("w", encoding=encoding) as stream:
-            stream.write(text)
+        with stream:
+            yield stream
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(tmp, path)
@@ -254,29 +268,20 @@ def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None
         try:
             tmp.unlink()
         except OSError:
-            pass   # 清理失败不顶掉原始异常（真因优先）
+            pass   # 清理失败不掩盖原始写入异常
         raise
+
+
+def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8") -> None:
+    """整份文本原子写（保持文本模式换行规则）。"""
+    with atomic_output(path, encoding=encoding) as stream:
+        stream.write(text)
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """整份原子写（bytes 形态）：tmp + fsync + `os.replace`，与 `atomic_write_text`
-    逐字同机制（text 入口 utf-8 编码后走本函数）。bytes 消费方（如 allure 附件复制）
-    直接用本函数——不留第二份实现（#92）。"""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        with tmp.open("wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass   # 清理失败不顶掉原始异常（真因优先）
-        raise
+    """整份二进制原子写，不改变内容字节。"""
+    with atomic_output(path, encoding=None) as stream:
+        stream.write(data)
 
 
 _READ_RETRY_ATTEMPTS = 3
@@ -291,6 +296,21 @@ _READ_RETRY_DELAY_S = 0.05
 # summary/allure/report 少一整条 run，而三处都「看起来正常工作」。
 # `config.py` 早就为 `.env` 付过这笔学费（`utf-8-sig` + 先看 BOM 字节），此处是同一现实。
 _BOM_SAFE_ENCODING = "utf-8-sig"
+
+
+def iter_jsonl_lines(path: Path) -> Iterator[str]:
+    """逐行读 JSONL，共用 BOM 与锁重试口径，坏 UTF-8 字节用替换符保留证据。
+
+    文件头是唯一被写者锁住的字节，连开文件和第一次读均重试；随后按普通文本行
+    迭代（CRLF/LF/CR），避免 str.splitlines() 把字符串内合法的 U+2028 当成记录边界。
+    """
+    with _retry_permission(lambda: Path(path).open(
+        encoding=_BOM_SAFE_ENCODING, errors="replace"
+    )) as stream:
+        first = _retry_permission(stream.readline)
+        if first:
+            yield first
+        yield from stream
 
 
 def read_jsonl_text(path: Path) -> str:
@@ -363,11 +383,18 @@ def read_text_retry(path: Path, *, encoding: str = "utf-8", errors: str | None =
     JSONL 的读侧（experience._read_queue / review.rows / scheduling.state.read_runs）用它。
     """
     path = Path(path)
+    return _retry_permission(lambda: path.read_text(encoding=encoding, errors=errors))
+
+
+_T = TypeVar("_T")
+
+
+def _retry_permission(operation: Callable[[], _T]) -> _T:
     for attempt in range(_READ_RETRY_ATTEMPTS):
         try:
-            return path.read_text(encoding=encoding, errors=errors)
+            return operation()
         except PermissionError:
             if attempt == _READ_RETRY_ATTEMPTS - 1:
                 raise
             time.sleep(_READ_RETRY_DELAY_S)
-    raise AssertionError("unreachable")   # for 循环内必 return 或 raise
+    raise AssertionError("unreachable")

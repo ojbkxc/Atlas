@@ -567,9 +567,6 @@ def emit_allure(runs_path: Path, out_dir: Path, *, clean: bool = True,
     """
     runs_path = Path(runs_path)
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if clean:
-        _clean_atlas_files(out_dir)
     # #131：与 reporting/review/experience 同防线——腰斩多字节尾行先严格读保真，
     # 撞坏字节回落 errors="replace"：残行 JSON 解析必败自然落 skipped 计数，合法行照常产出。
     # cc-2 读侧配套：runs.jsonl 写锁区间=文件头 1 字节，Windows 并发读从字节 0 起撞锁 →
@@ -581,7 +578,11 @@ def emit_allure(runs_path: Path, out_dir: Path, *, clean: bool = True,
     # （runs_inputs + _read_inputs_text），本模块不复制第二份分流判据（#92）。
     # 未设置时 runs_inputs 回落 [runs_path]，读取与旧实现逐字节等价。
     from .reporting import _read_inputs_text, runs_inputs
+    # 输入读取失败时保留上一版结果，不因执行默认 clean 提前丢失历史。
     raw = _read_inputs_text(runs_inputs(runs_path))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if clean:
+        _clean_atlas_files(out_dir)
     results = steps = attachments = skipped = 0
     envs: set[str] = set()
     # ae-5 摘要计数：不预设固定四键——按实际映射状态累计；映射若将来扩出第五态，
