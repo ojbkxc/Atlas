@@ -72,7 +72,7 @@ PYTHONPATH=src python -m compileall -q src
 PYTHONPATH=src python -m atlas doctor
 ```
 
-- 当前基线：**3347 passed**（逐波历史链见 [docs/verification-history.md](docs/verification-history.md)；本文件只留活约束与四处计数锚点）
+- 当前基线：**3349 passed**（逐波历史链见 [docs/verification-history.md](docs/verification-history.md)；本文件只留活约束与四处计数锚点）
 - **DST 语义是设计而非缺陷**（2026-11-24 实探并锁死）：cron 分支用 `wall_age`（墙钟差）、
   `once` 分支用绝对差（`schedule.at` 必须带偏移）；缺口日两者恰差一个缺口小时。
   缺口语义 = next_slot 返回「幽灵墙钟 + 顺延瞬间」（`02:30+01:00` 实指本地 `03:30+02:00`）。

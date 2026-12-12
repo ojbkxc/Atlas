@@ -982,3 +982,31 @@ def test_emit_allure_single_file_unchanged_without_split(tmp_path, monkeypatch):
     out = tmp_path / "allure"
     emit_allure(runs, out, clean=True, metadata=False)
     assert [r["name"] for r in _read_results(out)] == ["only"]
+
+
+def test_stream_attachment_retains_split_utf8_and_raw_bytes(tmp_path, monkeypatch):
+    from atlas import allure_report
+
+    source = tmp_path / "capture.json"
+    out = tmp_path / "results"
+    payload = b'{"case":"' + "中文测试".encode() + b'"}\r\n'
+    source.write_bytes(payload)
+    monkeypatch.setattr(allure_report, "_ATTACHMENT_CHUNK_BYTES", 2)
+    item = write_attachment(out, source, "text")
+    assert item["type"] == "application/json"
+    assert (out / item["source"]).read_bytes() == payload
+    assert list(out.iterdir()) == [out / item["source"]]
+
+
+def test_bad_utf8_at_end_of_attachment_never_replaces_placeholder(tmp_path, monkeypatch):
+    from atlas import allure_report
+
+    source = tmp_path / "broken.log"
+    out = tmp_path / "results"
+    source.write_bytes(b"valid start\n" + b"\xe4\xb8")
+    monkeypatch.setattr(allure_report, "_ATTACHMENT_CHUNK_BYTES", 2)
+    item = write_attachment(out, source, "broken")
+    path = out / item["source"]
+    assert item["type"] == "text/plain"
+    assert "无法读取" in path.read_text(encoding="utf-8")
+    assert list(out.iterdir()) == [path]

@@ -34,6 +34,7 @@ os.replace，经 `atomic_io.atomic_write_bytes` 单点——收口收敛后不�
 输入序，单 ref 直落不启线程池）；产物字节与旧实现逐字一致，默认路径零涟漪。
 """
 from __future__ import annotations
+import codecs
 import hashlib
 import json
 import uuid
@@ -41,7 +42,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .atomic_io import atomic_write_bytes
+from .atomic_io import atomic_output, atomic_write_bytes
 
 # Allure 结果集目录名（与 `atlas allure` 默认输出、devops-sync 的读取子路径同值）。
 # 单点定义：消费方 import 这里，不各自手抄字面量（#92 改一漏一）。
@@ -256,8 +257,8 @@ def write_attachment(out_dir: Path, source_path: Path, label: str,
     #126/#64 纪律：源文件读失败/坏字节不得顶掉整份报告——附件缺失时降级为一条
     text/plain 说明附件，绝不裸崩（报告可以有噪音，不能丢整份）。
 
-    pf-6：落盘走 `_atomic_write_bytes`（tmp+fsync+os.replace）——并发复制写中崩不留
-    半截文件；产物字节与旧 write_bytes 逐字一致（默认路径零涟漪）。
+    分块复制，避免并发读取多个大附件时把源文件全部驻留在内存。使用独立原子输出；
+    文本附件以增量解码器严格校验 UTF-8，但原始字节不转码，失败不公开半截文件。
     """
     source_path = Path(source_path)
     suffix = source_path.suffix.lower()
@@ -269,11 +270,15 @@ def write_attachment(out_dir: Path, source_path: Path, label: str,
     if media_type is None:
         media_type = _SUFFIX_TYPES.get(ext, "application/octet-stream")
     try:
-        data = source_path.read_bytes()
-        # 文本类附件校验 UTF-8：坏字节（非法编码）视为坏附件走占位，不把乱码当证据
-        if media_type.startswith("text/") or media_type in ("application/json", "application/xml"):
-            data.decode("utf-8")
-        _atomic_write_bytes(target, data)
+        textual = media_type.startswith("text/") or media_type in ("application/json", "application/xml")
+        decoder = codecs.getincrementaldecoder("utf-8")() if textual else None
+        with source_path.open("rb") as source, atomic_output(target, encoding=None) as output:
+            while chunk := source.read(_ATTACHMENT_CHUNK_BYTES):
+                if decoder is not None:
+                    decoder.decode(chunk)
+                output.write(chunk)
+            if decoder is not None:
+                decoder.decode(b"", final=True)
     except (OSError, UnicodeDecodeError, ValueError):
         placeholder = out_dir / f"{_ATTACHMENT_PREFIX}{uuid.uuid4().hex}-attachment.txt"
         _atomic_write_bytes(placeholder, (
@@ -289,6 +294,7 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     atomic_write_bytes(path, data)
 
 
+_ATTACHMENT_CHUNK_BYTES = 256 * 1024
 _COPY_WORKERS = 4   # pf-6 并行复制 worker 上限（小文件 I/O 复制，4 并发足够）
 
 
