@@ -174,3 +174,17 @@ def test_allure_failed_input_read_preserves_last_report(tmp_path):
     with pytest.raises(FileNotFoundError):
         emit_allure(tmp_path / "absent.jsonl", out)
     assert last.read_text(encoding="utf-8") == "last report"
+
+
+def test_split_reports_match_literal_names_and_ignore_directories(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATLAS_RUNS_SPLIT", "plugin")
+    source = tmp_path / "runs[1].jsonl"
+    shard = tmp_path / "runs[1].demo.jsonl"
+    _lines(shard, [_row("A")])
+    _lines(tmp_path / "runs1.demo.jsonl", [_row("other"), _row("other2")])
+    (tmp_path / "runs[1].old.jsonl").mkdir()
+    assert reporting.runs_inputs(source) == [shard]
+    assert reporting.summarize(source)["runs"] == 1
+    shard.unlink()
+    _lines(source, [_row("legacy")])
+    assert reporting.runs_inputs(source) == [source]

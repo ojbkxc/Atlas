@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://github.com/ojbkxc/Atlas"><img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
-  <a href="#当前验证边界"><img src="https://img.shields.io/badge/tests-3351%20passed-brightgreen" alt="3351 passed"></a>
+  <a href="#当前验证边界"><img src="https://img.shields.io/badge/tests-3352%20passed-brightgreen" alt="3352 passed"></a>
   <img src="https://img.shields.io/badge/engine-Playwright-45edaa" alt="Playwright">
   <img src="https://img.shields.io/badge/self--healing-human--reviewed-orange" alt="Human-reviewed healing">
 </p>
@@ -628,8 +628,8 @@ PYTHONPATH=src python scripts/boundary_classify.py --diff incoming.diff --to-tow
   恢复）——已实测确认是环境侧，非代码问题。
   **仍未做**：写操作 flow / legacy 桥接轨 / `explore --auto` 真机；R2/R3/R5/R7 仍待授权。
 
-- 离线测试：**3351 passed / 0 failed**（收集基线，不是单次实跑结果；2026-12-13 Linux 3.12 CI
-  收集 3352 条，扣除文档守卫识别的 1 条 allure 互斥跳过。其余环境差异以运行日志为准。
+- 离线测试：**3352 passed / 0 failed**（收集基线，不是单次实跑结果；2026-12-13 Linux 3.12 本地
+  收集 3353 条，扣除文档守卫识别的 1 条 allure 互斥跳过。其余环境差异以运行日志为准。
   本波 **审计清单收口** +30 条新测试、净 passed +30（9 条「输入未校验→静默失效」全部落地闸门）：
   较上一收口位 2949（2026-11-16 实测）净 +35 且失败清零，本波 **缺陷修复**（代码分析逐条核出的
   12 项，P0 重放归因 / 打包缺口 / 知识包接线 / runtime 装配 / registry 同源 / 影子层遮蔽 / ruff+CI / 文档漂移）：

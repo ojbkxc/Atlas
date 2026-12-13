@@ -1,5 +1,6 @@
 """把 Atlas 运行记录转换为外部 runlog 报告格式；不依赖其安装。"""
 from __future__ import annotations
+from glob import escape
 import heapq
 import json
 import math
@@ -31,9 +32,11 @@ def runs_inputs(path: Path) -> list[Path]:
     """
     if os.environ.get(RUNS_SPLIT_ENV) != "plugin":
         return [path]
+    # Only the plugin segment is a wildcard. Brackets in the report name are literal.
+    pattern = f"{escape(path.stem)}.*{escape(path.suffix)}"
     shards = sorted(
-        candidate for candidate in path.parent.glob(f"{path.stem}.*{path.suffix}")
-        if candidate != path
+        candidate for candidate in path.parent.glob(pattern)
+        if candidate != path and not candidate.is_dir()
     )
     return shards or [path]
 
