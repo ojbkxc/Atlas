@@ -4,6 +4,7 @@ import heapq
 import json
 import math
 import os
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Iterator
@@ -18,6 +19,7 @@ from .failures import FLOW_STATUS_TIMEOUT, FailureClass, is_operational
 # 或只看到最后写入的那个平台——正是 en-8 要消除的「多平台混写互相污染」反向面。
 # 判据与写侧**同一把尺**：只认精确值 "plugin"（默认关的开关不因近似拼写启用）。
 RUNS_SPLIT_ENV = "ATLAS_RUNS_SPLIT"
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 def runs_inputs(path: Path) -> list[Path]:
@@ -63,11 +65,19 @@ def _iter_runs(inputs: list[Path]) -> Iterator[dict | None]:
             if not line.strip():
                 continue
             try:
-                run = json.loads(line)
+                # Retain readable records, but mark non-finite source numbers
+                # as unknown. Python otherwise accepts NaN/Infinity and
+                # overflows large exponents, neither exportable as JSON.
+                run = json.loads(line, parse_constant=lambda _: None, parse_float=_finite_float)
             except (ValueError, RecursionError):
                 yield None
             else:
                 yield run if isinstance(run, dict) else None
+
+
+def _finite_float(value: str) -> float | None:
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def _text(value: object, default: str = "") -> str:
@@ -263,9 +273,13 @@ def export_runlog(input_path: Path, output_path: Path) -> Path:
                     retries = step["retried"]
                 else:
                     retries = 1 if step.get("healed") else 0
-                target.write(json.dumps({"run_id": run_id, "case": run.get("case", ""),
+                payload = json.dumps({"run_id": run_id, "case": run.get("case", ""),
                     "env": run.get("env", ""), **{key: step.get(key, 0) for key in
                     ("step", "op", "ok", "dur_ms", "api_ms")},
                     "retries": retries,
-                    "fail_class": step.get("fail_class")}, ensure_ascii=False) + "\n")
+                    "fail_class": step.get("fail_class")}, ensure_ascii=False, allow_nan=False)
+                # The decoder accepts escaped lone surrogates from external
+                # logs. Replace only those invalid code points so the whole
+                # export remains UTF-8 and valid rows still reach the reader.
+                target.write(_LONE_SURROGATE.sub("\ufffd", payload) + "\n")
     return output_path

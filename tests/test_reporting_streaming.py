@@ -93,6 +93,32 @@ def test_runlog_export_can_replace_its_input_after_reading(tmp_path):
     assert [json.loads(line)["step"] for line in path.read_text(encoding="utf-8").splitlines()] == ["x", "y"]
 
 
+def test_runlog_export_preserves_usable_rows_as_strict_utf8_json(tmp_path):
+    runs = tmp_path / "runs.jsonl"
+    runs.write_text(
+        '{"run_id":"bad","case":"left\\ud800right","steps":['
+        '{"step":"value","dur_ms":NaN,"api_ms":1e500,"retries":-Infinity}]}\n'
+        '{"run_id":"good","case":"中文","steps":['
+        '{"step":"\\ud83d\\ude80","dur_ms":1.5,"api_ms":3}]}\n',
+        encoding="utf-8",
+    )
+
+    out = reporting.export_runlog(runs, tmp_path / "out.jsonl")
+
+    def reject_constant(value):
+        raise AssertionError(f"not a JSON number: {value}")
+
+    repaired, ordinary = [
+        json.loads(line, parse_constant=reject_constant)
+        for line in out.read_text(encoding="utf-8").split("\n") if line
+    ]
+    assert repaired["case"] == "left\ufffdright"
+    assert [repaired[x] for x in ("dur_ms", "api_ms", "retries")] == [None, None, None]
+    assert (ordinary["case"], ordinary["step"], ordinary["dur_ms"], ordinary["api_ms"]) == (
+        "中文", "🚀", 1.5, 3,
+    )
+
+
 def test_independent_atomic_writers_do_not_share_a_temp_file(tmp_path):
     path = tmp_path / "shared.txt"
     with atomic_io.atomic_output(path) as first:

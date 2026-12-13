@@ -49,6 +49,9 @@ from .atomic_io import atomic_output, atomic_write_bytes
 ALLURE_RESULTS_DIR = "allure-results"
 _ATTACHMENT_PREFIX = "atlas-"   # Atlas 产物命名前缀；clean 只清这个
 _SUMMARY_FILENAME = "atlas-summary.json"   # ae-5 人读摘要；atlas- 前缀 → clean 随结果文件同生命周期
+# Allure's UI reads timestamps as JavaScript numbers; reject invalid durations
+# before conversion, including non-finite values and out-of-range integers.
+_MAX_SAFE_DURATION_MS = 2**53 - 1
 
 # UI AUTO TEST（allure-pytest）产出的 label 名：severity/parentSuite/suite/subSuite/host/
 # thread/framework/language/package。Atlas 默认对齐其中**确定性可复现**的子集；host/thread
@@ -203,9 +206,9 @@ def _step_to_allure(step: dict, run_start_ms: int, offset_ms: float, out_dir: Pa
     ok = step.get("ok")
     fail_class = step.get("fail_class")
     dur = step.get("dur_ms", 0)
-    if not isinstance(dur, (int, float)) or isinstance(dur, bool):
+    if (not isinstance(dur, (int, float)) or isinstance(dur, bool)
+            or not 0 <= dur <= _MAX_SAFE_DURATION_MS):
         dur = 0
-    dur = max(0.0, float(dur))
     start_ms = run_start_ms + int(offset_ms)
     stop_ms = start_ms + int(dur)
     status, details, labels = _step_status(ok, fail_class, name)
@@ -604,12 +607,14 @@ def emit_allure(runs_path: Path, out_dir: Path, *, clean: bool = True,
             source_fallback = str(getattr(resolve_plugin(), "name", "") or "")
         except Exception:      # 插件解析失败不得让报告生成整体失败（来源维度是附加信息）
             source_fallback = ""
-    for line in raw.splitlines():
+    # JSONL uses a physical newline. Unicode separators inside JSON string values
+    # (for example U+2028 or U+0085 in a case name) must not split a valid record.
+    for line in raw.split("\n"):
         if not line.strip():
             continue
         try:
             run = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             skipped += 1   # 崩溃残行：计数上报而非静默
             continue
         if not isinstance(run, dict):

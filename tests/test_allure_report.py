@@ -29,6 +29,31 @@ def _labels(result):
     return {label["name"]: label["value"] for label in result["labels"]}
 
 
+def test_unicode_separators_and_invalid_durations_do_not_drop_allure_runs(tmp_path):
+    runs = tmp_path / "runs.jsonl"
+    out = tmp_path / "allure-results"
+    _write_runs(runs, [
+        {"case": "步骤\u2028名称", "status": "failed", "steps": [
+            {"step": "bad\u0085timing", "dur_ms": float("inf"), "ok": False, "fail_class": "assertion"},
+            {"step": "oversized", "dur_ms": 10**400, "ok": True},
+            {"step": "ordinary", "dur_ms": 12.5, "ok": True},
+        ]},
+        {"case": "next", "status": "passed"},
+    ])
+
+    report = emit_allure(runs, out)
+    assert report["skipped_malformed_lines"] == 0
+    failed, passed = (
+        next(row for row in _read_results(out) if row["status"] == status)
+        for status in ("failed", "passed")
+    )
+    assert failed["name"] == "步骤\u2028名称"
+    assert failed["steps"][0]["name"] == "bad\u0085timing"
+    assert [step["stop"] - step["start"] for step in failed["steps"]] == [0, 0, 12]
+    assert failed["steps"][0]["status"] == "failed"
+    assert passed["name"] == "next"
+
+
 # ---- §8 测试 1：单 run（passed）→ 1 个 result.json，status=passed，historyId 稳定 ----
 
 def test_single_passed_run_emits_one_result(tmp_path):
