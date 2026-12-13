@@ -42,7 +42,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .atomic_io import atomic_output, atomic_write_bytes
+from .atomic_io import atomic_output, atomic_write_bytes, replace_lone_surrogates
 
 # Allure 结果集目录名（与 `atlas allure` 默认输出、devops-sync 的读取子路径同值）。
 # 单点定义：消费方 import 这里，不各自手抄字面量（#92 改一漏一）。
@@ -282,9 +282,9 @@ def write_attachment(out_dir: Path, source_path: Path, label: str,
                 output.write(chunk)
             if decoder is not None:
                 decoder.decode(b"", final=True)
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, ValueError):
         placeholder = out_dir / f"{_ATTACHMENT_PREFIX}{uuid.uuid4().hex}-attachment.txt"
-        _atomic_write_bytes(placeholder, (
+        _atomic_write_bytes(placeholder, replace_lone_surrogates(
             f"[atlas] 附件 {label} 无法读取（源文件缺失或含坏字节）：{source_path}\n"
         ).encode("utf-8"))
         return {"name": label, "source": placeholder.name, "type": "text/plain"}
@@ -392,7 +392,7 @@ def _history_id(env: str, case: str, source: str = "") -> str:
       逐字节不变）。
     """
     key = f"{env}|{source}|{case}" if source else f"{env}|{case}"
-    return hashlib.sha1(key.encode("utf-8")).hexdigest()
+    return hashlib.sha1(replace_lone_surrogates(key).encode("utf-8")).hexdigest()
 
 
 def _run_source(run: dict, fallback: str = "") -> str:
@@ -469,8 +469,13 @@ def _run_to_result(run: dict, out_dir: Path, attachments_dir: Path | None,
 
 def _write_result(out_dir: Path, result: dict) -> Path:
     path = out_dir / f"{_ATTACHMENT_PREFIX}{result['uuid']}-result.json"
-    path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_report_json(path, result)
     return path
+
+
+def _write_report_json(path: Path, value) -> None:
+    text = json.dumps(value, ensure_ascii=False, indent=2)
+    path.write_text(replace_lone_surrogates(text), encoding="utf-8")
 
 
 # ---- Allure 结果集可选组成部分（UI AUTO TEST 通过 allure CLI 场景配置，Atlas 直出补齐）----
@@ -499,19 +504,21 @@ def write_categories(out_dir: Path, categories: list) -> Path:
     """写 categories.json（Allure 约定文件名，非 atlas-* 前缀故 clean 不动它）。"""
     out_dir = Path(out_dir)
     path = out_dir / "categories.json"
-    path.write_text(json.dumps(categories, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_report_json(path, categories)
     return path
 
 
 def write_environment_properties(out_dir: Path, mapping: dict) -> Path:
     """写 environment.properties（Allure Environment 组件，key=value 行）。
 
-    键名去 `=`/换行、值内换行折成空格——properties 是行格式，裸换行会把一条拆成两条把
-    报告读成假内容；空值键跳过，不写 `k=` 半条。
+    保留旧的 `=` 改下划线和折叠换行的口径。转义 Java Properties 的分隔符和反斜线，
+    避免报告丢失 Windows 路径、把记录当注释，或把反斜线结尾的记录与下一行合并。
     """
     out_dir = Path(out_dir)
     path = out_dir / "environment.properties"
     lines = []
+    key_parts = {"\\": r"\\", " ": r"\ ", ":": r"\:", "#": r"\#",
+                 "!": r"\!", "\t": r"\t", "\f": r"\f"}
     for key, value in mapping.items():
         if value is None:
             continue
@@ -519,8 +526,13 @@ def write_environment_properties(out_dir: Path, mapping: dict) -> Path:
         if not clean_key:
             continue
         clean_val = str(value).replace("\n", " ").replace("\r", " ")
-        lines.append(f"{clean_key}={clean_val}")
-    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        encoded_key = "".join(key_parts.get(char, char) for char in clean_key)
+        encoded_val = clean_val.replace("\\", r"\\").replace("\t", r"\t").replace("\f", r"\f")
+        if encoded_val.startswith(" "):
+            encoded_val = "\\" + encoded_val
+        lines.append(f"{encoded_key}={encoded_val}")
+    text = "\n".join(lines) + ("\n" if lines else "")
+    path.write_text(replace_lone_surrogates(text), encoding="utf-8")
     return path
 
 
@@ -528,7 +540,7 @@ def write_executor(out_dir: Path, executor: dict) -> Path:
     """写 executor.json（Allure Executors 组件）。executor 无自然来源，纯 opt-in。"""
     out_dir = Path(out_dir)
     path = out_dir / "executor.json"
-    path.write_text(json.dumps(executor, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_report_json(path, executor)
     return path
 
 
@@ -542,7 +554,7 @@ def write_summary(out_dir: Path, summary: dict) -> Path:
     """
     out_dir = Path(out_dir)
     path = out_dir / _SUMMARY_FILENAME
-    path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_report_json(path, summary)
     return path
 
 

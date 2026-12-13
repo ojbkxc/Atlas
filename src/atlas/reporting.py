@@ -4,12 +4,11 @@ import heapq
 import json
 import math
 import os
-import re
 from collections import Counter
 from pathlib import Path
 from typing import Iterator
 
-from .atomic_io import atomic_output, iter_jsonl_lines, read_jsonl_text
+from .atomic_io import atomic_output, iter_jsonl_lines, read_jsonl_text, replace_lone_surrogates
 from .failures import FLOW_STATUS_TIMEOUT, FailureClass, is_operational
 
 
@@ -19,7 +18,6 @@ from .failures import FLOW_STATUS_TIMEOUT, FailureClass, is_operational
 # 或只看到最后写入的那个平台——正是 en-8 要消除的「多平台混写互相污染」反向面。
 # 判据与写侧**同一把尺**：只认精确值 "plugin"（默认关的开关不因近似拼写启用）。
 RUNS_SPLIT_ENV = "ATLAS_RUNS_SPLIT"
-_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 def runs_inputs(path: Path) -> list[Path]:
@@ -281,5 +279,5 @@ def export_runlog(input_path: Path, output_path: Path) -> Path:
                 # The decoder accepts escaped lone surrogates from external
                 # logs. Replace only those invalid code points so the whole
                 # export remains UTF-8 and valid rows still reach the reader.
-                target.write(_LONE_SURROGATE.sub("\ufffd", payload) + "\n")
+                target.write(replace_lone_surrogates(payload) + "\n")
     return output_path

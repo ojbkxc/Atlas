@@ -40,9 +40,17 @@ def test_unicode_separators_and_invalid_durations_do_not_drop_allure_runs(tmp_pa
         ]},
         {"case": "next", "status": "passed"},
     ])
+    with runs.open("a", encoding="utf-8") as stream:
+        # A JSON escape can decode to a lone surrogate even in a valid UTF-8 file.
+        stream.write(json.dumps({
+            "case": "before\ud800after", "env": "site\udfff", "status": "env_blocked",
+            "reason": "retry \ud800 tomorrow",
+            "attachments": [{"path": "missing.txt", "label": "notes \ud800"}],
+        }) + "\n")
 
     report = emit_allure(runs, out)
     assert report["skipped_malformed_lines"] == 0
+    assert report["results"] == 3
     failed, passed = (
         next(row for row in _read_results(out) if row["status"] == status)
         for status in ("failed", "passed")
@@ -52,6 +60,12 @@ def test_unicode_separators_and_invalid_durations_do_not_drop_allure_runs(tmp_pa
     assert [step["stop"] - step["start"] for step in failed["steps"]] == [0, 0, 12]
     assert failed["steps"][0]["status"] == "failed"
     assert passed["name"] == "next"
+    blocked = next(row for row in _read_results(out) if row["status"] == "skipped")
+    assert blocked["name"] == "before\ufffdafter"
+    assert blocked["historyId"] == hashlib.sha1("site\ufffd|before\ufffdafter".encode()).hexdigest()
+    assert blocked["statusDetails"]["message"] == "retry \ufffd tomorrow"
+    assert "notes \ufffd" in (out / blocked["attachments"][0]["source"]).read_text(encoding="utf-8")
+    assert "env=site\ufffd" in (out / "environment.properties").read_text(encoding="utf-8")
 
 
 # ---- §8 测试 1：单 run（passed）→ 1 个 result.json，status=passed，historyId 稳定 ----
@@ -850,10 +864,15 @@ def test_executor_json_is_opt_in(tmp_path):
 def test_environment_properties_escapes_newlines(tmp_path):
     """properties 是行格式：值内换行折成空格，不把一条拆成两条读成假内容。"""
     out = tmp_path
-    write_environment_properties(out, {"env": "sit", "note": "line1\nline2", "empty": None,
-                                       "weird=key": "v"})
+    write_environment_properties(out, {
+        "env": "sit", "note": "line1\nline2", "empty": None, "weird=key": "v",
+        "# build: path": "C:\\new\\test\\", "!next": "  kept\tvalue",
+    })
     text = (out / "environment.properties").read_text(encoding="utf-8")
-    assert text.splitlines() == ["env=sit", "note=line1 line2", "weird_key=v"]
+    assert text.splitlines() == [
+        "env=sit", "note=line1 line2", "weird_key=v",
+        r"\#\ build\:\ path=C:\\new\\test\\", r"\!next=\  kept\tvalue",
+    ]
 
 
 def test_write_categories_and_executor_standalone(tmp_path):

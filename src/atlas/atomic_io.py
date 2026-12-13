@@ -40,12 +40,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import threading
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO, Callable, ContextManager, Iterable, Iterator, TextIO, TypeVar, overload
+
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+def replace_lone_surrogates(text: str) -> str:
+    """Replace decoded JSON's invalid Unicode code points for report output."""
+    return _LONE_SURROGATE.sub("\ufffd", text)
 
 # 进程内串行：先经进程内 Lock 串行、再进跨进程文件锁。真机实测（verify3 变异）：
 # 同进程不同 fd 的 msvcrt.locking 并发是**阻塞重试**（不是直接 EDEADLK），但重试粒度粗——
