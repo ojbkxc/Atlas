@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://github.com/ojbkxc/Atlas"><img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
-  <a href="#当前验证边界"><img src="https://img.shields.io/badge/tests-3352%20passed-brightgreen" alt="3352 passed"></a>
+  <a href="#当前验证边界"><img src="https://img.shields.io/badge/tests-3358%20passed-brightgreen" alt="3358 passed"></a>
   <img src="https://img.shields.io/badge/engine-Playwright-45edaa" alt="Playwright">
   <img src="https://img.shields.io/badge/self--healing-human--reviewed-orange" alt="Human-reviewed healing">
 </p>
@@ -277,6 +277,7 @@ src/atlas/
 ├── probes.py / contracts.py            # 数据供给与契约
 ├── knowledge.py / healing.py           # 知识命中与人审自愈
 ├── experience.py / reporting.py        # 经验草稿、人审提升、runlog 导出
+├── report_html.py                       # 离线 HTML 排障报告
 ├── runtime.py                          # 真实登录、API、探针、契约统一装配
 ├── agent.py                            # 规划、风险分级、审批、决策留痕
 ├── creators.py                         # 已验证建单脚本的接入契约与护栏
@@ -328,6 +329,7 @@ atlas compile examples/return_from_so.yaml
 # 运行记录：聚合与转换
 atlas summary reports/runs.jsonl
 atlas report reports/runs.jsonl reports/runlog-steps.jsonl
+atlas report reports/runs.jsonl reports/triage.html --format html  # 浏览器直接打开，不启动服务
 
 # Allure 2.39.0 结果集：runs.jsonl → allure-results/*-result.json（纯 stdlib，不拉浏览器）
 # 状态映射：passed→passed；failed→failed+atlas.fail_class；env_blocked/interrupted→skipped+label（不洗绿）；unknown→broken
@@ -399,6 +401,8 @@ atlas explore --compile reports/explore_20261103_101500.jsonl
 # 未命中已审核坑点的失败自动提炼成 pending_review 草稿（只进塔不写知识）
 atlas explore --auto --goal "在销售单列表页按客户号查询并确认列表已就绪" --account demo_user
 ```
+
+**离线排障报告**：`atlas report … --format html` 保留原运行终态，分列通过、失败、跳过／待处理和未得出结论；在每条待排查记录中显示第一条非操作类失败步骤、分类和耗时。没有附件引用、附件不存在或在项目外是不同于“通过”的证据状态。报告只核对项目内的附件是否存在，不复制附件、不访问网络，也不会改变默认 runlog 导出。查看原始截图仍可使用本地 Allure；报告可能含内部用例名或业务信息，转发前请检查。
 
 ### DSL 扩展字段
 
@@ -628,7 +632,7 @@ PYTHONPATH=src python scripts/boundary_classify.py --diff incoming.diff --to-tow
   恢复）——已实测确认是环境侧，非代码问题。
   **仍未做**：写操作 flow / legacy 桥接轨 / `explore --auto` 真机；R2/R3/R5/R7 仍待授权。
 
-- 离线测试：**3352 passed / 0 failed**（收集基线，不是单次实跑结果；2026-12-13 Linux 3.12 本地
+- 离线测试：**3358 passed / 0 failed**（收集基线，不是单次实跑结果；2026-12-13 Linux 3.12 本地
   收集 3353 条，扣除文档守卫识别的 1 条 allure 互斥跳过。其余环境差异以运行日志为准。
   本波 **审计清单收口** +30 条新测试、净 passed +30（9 条「输入未校验→静默失效」全部落地闸门）：
   较上一收口位 2949（2026-11-16 实测）净 +35 且失败清零，本波 **缺陷修复**（代码分析逐条核出的

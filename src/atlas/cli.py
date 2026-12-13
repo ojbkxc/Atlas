@@ -155,6 +155,8 @@ def _parser() -> argparse.ArgumentParser:
     report = add("report", help="将 Atlas JSONL 转为 runlog 步骤格式")
     report.add_argument("input", type=Path)
     report.add_argument("output", type=Path)
+    report.add_argument("--format", choices=["runlog", "html"], default="runlog",
+                        help="默认 runlog；html 生成可离线打开的只读报告")
     summary = add_format(add("summary", help="聚合运行记录：状态、失败类、最慢步骤"))
     summary.add_argument("input", type=Path, nargs="?", default=Path("reports/runs.jsonl"))
     allure_cmd = add("allure", help="把 runs.jsonl 转 Allure 2.39.0 结果集（纯 stdlib，不拉浏览器）")
@@ -1208,7 +1210,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "report":
         from .reporting import export_runlog
         try:
-            print(export_runlog(args.input, args.output))
+            if args.format == "html":
+                from .report_html import export_html
+                print(export_html(args.input, args.output, config.root))
+            else:
+                print(export_runlog(args.input, args.output))
         except (OSError, ValueError) as exc:
             return _user_error(exc)
         return 0
