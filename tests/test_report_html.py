@@ -88,3 +88,91 @@ def test_report_cli_keeps_runlog_as_default(tmp_path):
     assert "第一个失败步骤" in output.read_text(encoding="utf-8")
     assert main(["--root", str(Path.cwd()), "report", str(source), str(runlog)]) == 0
     assert any(json.loads(line).get("step") == "inspect" for line in runlog.read_text().splitlines())
+
+
+def _record(case, status, *, env="fixture", mode="run", digest="abc123", atlas="0.1.0", flow="abcd"):
+    run = {
+        "case": case, "env": env, "mode": mode, "status": status,
+        "version": {
+            "atlas": atlas, "knowledge": {"sha1": digest, "source": "builtin"},
+            "flow": {"md5": flow, "kind": "source"},
+        },
+    }
+    if status == "failed":
+        run["steps"] = [{"step": "inspect", "ok": False, "fail_class": "assertion"}]
+    return run
+
+
+def test_baseline_classifies_only_truly_comparable_failures(tmp_path):
+    match = _record("regression", "passed")
+    previous = _write(tmp_path / "baseline.jsonl",
+                      match, match, _record("known", "failed"),
+                      _record("different-flow", "passed", flow="earlier"),
+                      _record("conflicting", "passed"), _record("conflicting", "failed"),
+                      _record("skipped-before", "waiting"),
+                      _record("missing-step", "passed"), _record("version-changed", "passed"))
+    no_step = _record("missing-step", "failed")
+    del no_step["steps"]
+    current = _write(tmp_path / "current.jsonl", _record("regression", "failed"),
+                     _record("known", "failed"), _record("different-flow", "failed"),
+                     _record("conflicting", "failed"), _record("unseen", "failed"),
+                     _record("skipped-before", "failed"), no_step,
+                     _record("version-changed", "failed", atlas="0.2.0"))
+    report = export_html(current, tmp_path / "triage.html", tmp_path, baseline=previous)
+    html = report.read_text(encoding="utf-8")
+    assert "新增 1 · 先前已失败 1 · 无法比较 6" in html
+    for case, result in [
+        ("regression", "新增失败"), ("known", "先前已失败"), ("different-flow", "无法比较"),
+        ("conflicting", "无法比较"), ("unseen", "无法比较"), ("skipped-before", "无法比较"),
+        ("missing-step", "无法比较"), ("version-changed", "无法比较"),
+    ]:
+        section = html.split(f"<h3>{case}</h3>", 1)[1].split("</article>", 1)[0]
+        assert f" · {result} · " in section
+
+
+def test_mixed_or_incomplete_baseline_does_not_estimate_new_failure(tmp_path):
+    first = _record("example", "passed")
+    current = _write(tmp_path / "current.jsonl", _record("example", "failed"))
+    output = tmp_path / "triage.html"
+    for mixed in (
+        _record("unrelated", "passed", env="other"), _record("unrelated", "passed", mode="heal"),
+        _record("unrelated", "passed", digest="other"), _record("unrelated", "passed", atlas="0.2.0"),
+        {"case": "unrelated", "status": "passed"}, None,
+    ):
+        baseline = _write(tmp_path / "baseline.jsonl", first, mixed)
+        html = export_html(current, output, tmp_path, baseline=baseline).read_text(encoding="utf-8")
+        assert "不判断是否为新增失败" in html
+        assert " · 新增失败 · " not in html
+        assert " · 无法比较 · " in html
+
+
+def test_baseline_is_optional_and_one_explicit_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATLAS_RUNS_SPLIT", "plugin")
+    current = _write(tmp_path / "current.demo.jsonl", _record("example", "failed"))
+    baseline = _write(tmp_path / "baseline.jsonl", _record("example", "passed"))
+    _write(tmp_path / "baseline.demo.jsonl", _record("example", "passed", mode="debug"))
+    output = tmp_path / "triage.html"
+    html = export_html(current, output, tmp_path).read_text(encoding="utf-8")
+    assert "未指定基线，不判断是否为新增失败" in html
+    html = export_html(current, output, tmp_path, baseline=baseline).read_text(encoding="utf-8")
+    assert "可比失败记录：新增 1" in html
+    _write(baseline)
+    html = export_html(current, output, tmp_path, baseline=baseline).read_text(encoding="utf-8")
+    assert "基线没有可读运行记录" in html
+    with pytest.raises(FileNotFoundError):
+        export_html(current, output, tmp_path, baseline=tmp_path / "missing.jsonl")
+
+
+def test_baseline_cli_does_not_overwrite_inputs_or_enable_non_html(tmp_path):
+    source = _write(tmp_path / "current.jsonl", _record("example", "failed"))
+    baseline = _write(tmp_path / "baseline.jsonl", _record("example", "passed"))
+    output = tmp_path / "triage.html"
+    parser = ["--root", str(Path.cwd()), "report", str(source), str(output)]
+    assert main([*parser, "--baseline", str(baseline)]) == 2
+    assert not output.exists()
+    assert main([*parser, "--format", "html", "--baseline", str(baseline)]) == 0
+    assert "可比失败记录：新增 1" in output.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="不能覆盖基线"):
+        export_html(source, baseline, tmp_path, baseline=baseline)
+    with pytest.raises(ValueError, match="不同的文件"):
+        export_html(source, output, tmp_path, baseline=source)

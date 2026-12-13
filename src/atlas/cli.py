@@ -157,6 +157,8 @@ def _parser() -> argparse.ArgumentParser:
     report.add_argument("output", type=Path)
     report.add_argument("--format", choices=["runlog", "html"], default="runlog",
                         help="默认 runlog；html 生成可离线打开的只读报告")
+    report.add_argument("--baseline", type=Path,
+                        help="仅 html：用指定 JSONL 文件判断同口径用例是否新增失败")
     summary = add_format(add("summary", help="聚合运行记录：状态、失败类、最慢步骤"))
     summary.add_argument("input", type=Path, nargs="?", default=Path("reports/runs.jsonl"))
     allure_cmd = add("allure", help="把 runs.jsonl 转 Allure 2.39.0 结果集（纯 stdlib，不拉浏览器）")
@@ -1212,7 +1214,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.format == "html":
                 from .report_html import export_html
-                print(export_html(args.input, args.output, config.root))
+                print(export_html(args.input, args.output, config.root, baseline=args.baseline))
+            elif args.baseline is not None:
+                raise ValueError("--baseline 只能与 --format html 同用")
             else:
                 print(export_runlog(args.input, args.output))
         except (OSError, ValueError) as exc:
